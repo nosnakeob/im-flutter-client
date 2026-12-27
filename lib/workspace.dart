@@ -42,15 +42,29 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     s.sync(next);
   }
 
-  void send() {
+  Future<void> send() async {
+    if (s.busy) return;
     final index = room;
-    final input = drafts[index].text;
-    s.submit(index, input, () {
-      if (!mounted) return;
-      if (drafts[index].text == input) drafts[index].clear();
+    final draft = drafts[index];
+    final original = draft.value;
+    var accepted = false;
+    var previewed = false;
+    void clearAndScroll() {
+      if (draft.text == original.text) draft.clear();
       if (scroll[index].hasClients) scroll[index].jumpTo(0);
+    }
+
+    final request = s.submit(index, original.text, () {
+      accepted = true;
+      if (mounted && !previewed) clearAndScroll();
     });
+    previewed = s.awaitingQuestion;
+    if (previewed) clearAndScroll();
     focus.requestFocus();
+    await request;
+    if (mounted && previewed && !accepted && draft.text.isEmpty) {
+      draft.value = original;
+    }
   }
 
   @override
@@ -263,9 +277,12 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
 
   Widget messages(bool wide) {
     final rows = s.rooms[room].messages;
-    final streaming = s.asking && room == s.sending;
+    final active = s.asking && room == s.sending;
+    final pending = active ? s.pendingText : null;
+    final streaming = active && !s.awaitingQuestion;
+    final extra = streaming || pending != null ? 1 : 0;
     final older = room == 0 && s.hasOlder;
-    if (rows.isEmpty && !streaming) {
+    if (rows.isEmpty && extra == 0) {
       return Center(
         child: Text(
           s.loading[room]
@@ -282,8 +299,13 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       controller: scroll[room],
       reverse: true,
       padding: EdgeInsets.symmetric(vertical: 16, horizontal: wide ? 28 : 12),
-      itemCount: rows.length + (streaming ? 1 : 0) + (older ? 1 : 0),
+      itemCount: rows.length + extra + (older ? 1 : 0),
       itemBuilder: (context, i) {
+        if (i == 0 && pending != null) {
+          return Bubble({
+            'content': {'text': pending},
+          }, true);
+        }
         if (streaming && i == 0) {
           return Bubble({
             'content': {
@@ -292,7 +314,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
             },
           }, false);
         }
-        final k = rows.length - 1 - i + (streaming ? 1 : 0);
+        final k = rows.length - 1 - i + extra;
         if (k < 0) {
           return Center(
             child: TextButton(

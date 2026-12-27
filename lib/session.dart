@@ -191,6 +191,26 @@ class Session extends ChangeNotifier {
   }
 
   bool asking = false;
+  // Keep the preview out of the server timeline and pagination cursors.
+  ({String text, String? after})? _pending;
+  bool get awaitingQuestion => _pending != null;
+
+  String? get pendingText {
+    final pending = _pending;
+    if (pending == null) return null;
+    // A lobby broadcast or history refresh may beat the question event.
+    for (final row in rooms[sending!].messages.reversed) {
+      if (pending.after != null && compareId(row['id'], pending.after!) <= 0) {
+        break;
+      }
+      if (row['sender_id'] == user['id'] &&
+          row['content']?['text'] == pending.text) {
+        return null;
+      }
+    }
+    return pending.text;
+  }
+
   Future<void> submit(int room, String input, VoidCallback accepted) async {
     final text = input.trim();
     if (closed || expired || busy || text.isEmpty) return;
@@ -207,12 +227,19 @@ class Session extends ChangeNotifier {
     }
     sending = room;
     asking = ai;
+    if (ai && !demo) {
+      _pending = (
+        text: mention ? '@AI $prompt' : prompt,
+        after: rooms[room].messages.lastOrNull?['id'] as String?,
+      );
+    }
     issues[room] = '';
     _cancel = false;
     _notify();
     var saved = false;
     void confirm() {
       if (!closed && !saved) {
+        _pending = null;
         saved = true;
         accepted();
       }
@@ -239,6 +266,7 @@ class Session extends ChangeNotifier {
             case 'done':
               rooms[room].merge([event.data as Json]);
               done = true;
+              asking = false;
               confirm();
               partial = '';
             case 'error':
@@ -254,6 +282,7 @@ class Session extends ChangeNotifier {
     } catch (e) {
       if (!_cancel) _error(e, room);
     } finally {
+      _pending = null;
       sending = null;
       partial = '';
       asking = false;
